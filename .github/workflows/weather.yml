@@ -14,8 +14,14 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: "scan, settle, calibrate, or backtest"
-        default: "scan"
+        description: "What to run"
+        type: choice
+        default: scan
+        options:
+          - scan
+          - settle
+          - calibrate
+          - backtest
 
 permissions:
   contents: write
@@ -34,9 +40,9 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -57,7 +63,7 @@ jobs:
         id: pick
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "task=${{ inputs.task }}" >> "$GITHUB_OUTPUT"
+            echo "task=$(echo '${{ inputs.task }}' | xargs)" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "0 14 * * *" ]; then
             echo "task=settle" >> "$GITHUB_OUTPUT"
           else
@@ -68,6 +74,7 @@ jobs:
         env:
           NWS_UA: ${{ vars.NWS_UA }}
           BANKROLL: ${{ vars.BANKROLL }}
+          MAX_BET: ${{ vars.MAX_BET }}
           SCAN_FLAGS: ${{ vars.SCAN_FLAGS }}
           BACKTEST_FLAGS: ${{ vars.BACKTEST_FLAGS }}
         run: |
