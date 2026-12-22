@@ -1,0 +1,9 @@
+# model state lives on the "data" branch, not main
+kalshi_wx.db
+calibration.json
+backtest_report.csv
+docs/
+bt_cache/
+runs/
+__pycache__/
+*.log
