@@ -1,0 +1,101 @@
+# Runs the model in the cloud on a schedule and publishes the dashboard.
+# Model state (database, calibration) lives on a separate "data" branch that is
+# overwritten each run, so the repo doesn't bloat with old copies.
+# Times are UTC. In winter ET = UTC-5; in summer runs land an hour later in ET.
+name: weather-model
+
+on:
+  schedule:
+    - cron: "30 11 * * *"   # 6:30 AM ET  scan (overnight model runs are in)
+    - cron: "0 17 * * *"    # 12:00 PM ET scan (midday runs + today's observed temps)
+    - cron: "0 21 * * *"    # 4:00 PM ET  scan
+    - cron: "0 2 * * *"     # 9:00 PM ET  scan (same decision time the backtest uses)
+    - cron: "0 14 * * *"    # 9:00 AM ET  settle yesterday; recalibrate on Sundays
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "scan, settle, calibrate, or backtest"
+        default: "scan"
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: weather-model
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install requests numpy
+
+      - name: Load saved state from the data branch
+        run: |
+          if git fetch -q origin +data:refs/remotes/origin/data 2>/dev/null; then
+            git show origin/data:kalshi_wx.db.gz | gunzip > kalshi_wx.db || true
+            git show origin/data:calibration.json > calibration.json 2>/dev/null || rm -f calibration.json
+            git show origin/data:backtest_report.csv > backtest_report.csv 2>/dev/null || rm -f backtest_report.csv
+            echo "state restored"
+          else
+            echo "first run: starting fresh"
+          fi
+
+      - name: Pick task
+        id: pick
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "task=${{ inputs.task }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 14 * * *" ]; then
+            echo "task=settle" >> "$GITHUB_OUTPUT"
+          else
+            echo "task=scan" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run model
+        env:
+          NWS_UA: ${{ vars.NWS_UA }}
+          BANKROLL: ${{ vars.BANKROLL }}
+          SCAN_FLAGS: ${{ vars.SCAN_FLAGS }}
+          BACKTEST_FLAGS: ${{ vars.BACKTEST_FLAGS }}
+        run: |
+          case "${{ steps.pick.outputs.task }}" in
+            scan)      python kalshi_wx.py scan $SCAN_FLAGS ;;
+            settle)    python kalshi_wx.py settle
+                       if [ "$(date -u +%u)" = "7" ]; then python kalshi_wx.py calibrate; fi ;;
+            calibrate) python kalshi_wx.py calibrate ;;
+            backtest)  python backtest.py ${BACKTEST_FLAGS:---days 150} ;;
+            *)         echo "unknown task"; exit 1 ;;
+          esac
+          python kalshi_wx.py dashboard
+
+      - name: Save state to the data branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/state
+          [ -f kalshi_wx.db ] && gzip -c kalshi_wx.db > /tmp/state/kalshi_wx.db.gz
+          cp calibration.json backtest_report.csv /tmp/state/ 2>/dev/null || true
+          cd /tmp/state
+          git init -q && git checkout -q -b data && git add -A
+          git -c user.name=weather-bot -c user.email=weather-bot@users.noreply.github.com commit -qm "state $(date -u +%FT%H:%MZ)"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
