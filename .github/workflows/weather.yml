@@ -75,6 +75,7 @@ jobs:
           NWS_UA: ${{ vars.NWS_UA }}
           BANKROLL: ${{ vars.BANKROLL }}
           MAX_BET: ${{ vars.MAX_BET }}
+          REQUIRE_BACKTEST: ${{ vars.REQUIRE_BACKTEST }}
           SCAN_FLAGS: ${{ vars.SCAN_FLAGS }}
           BACKTEST_FLAGS: ${{ vars.BACKTEST_FLAGS }}
         run: |
