@@ -13,6 +13,8 @@ import html
 import json
 import os
 import sqlite3
+import struct
+import zlib
 from datetime import datetime, timedelta, timezone
 
 FEE_RATE = 0.07
@@ -34,6 +36,7 @@ ICON = {
     "check": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     "alert": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 2.8 19.5h18.4L12 3.5Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v4.2" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="16.9" r="1.2" fill="currentColor"/></svg>',
        "out": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    "refresh": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     "x": '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>',
 }
 
@@ -131,6 +134,52 @@ def _record(con):
         bk += (mid - y) ** 2
     return dict(form=form, pnl=pnl, staked=staked,
                 bm=bm / len(q) if q else None, bk=bk / len(q) if q else None)
+
+
+# ---------------------------------------------------------------- app icon
+def _icon_png(size):
+    """App icon: sky-blue thermometer on navy, drawn with numpy, written as PNG."""
+    import numpy as np
+    ss = 4
+    n = size * ss
+    y, x = np.mgrid[0:n, 0:n] / n          # 0..1 coordinates
+    cx = 0.5
+    stem = (np.abs(x - cx) <= 0.085) & (y >= 0.20) & (y <= 0.66)
+    top = (x - cx) ** 2 + (y - 0.20) ** 2 <= 0.085 ** 2
+    bulb = (x - cx) ** 2 + (y - 0.72) ** 2 <= 0.155 ** 2
+    outer = stem | top | bulb
+    inner_stem = (np.abs(x - cx) <= 0.035) & (y >= 0.40) & (y <= 0.70)
+    inner_bulb = (x - cx) ** 2 + (y - 0.72) ** 2 <= 0.105 ** 2
+    inner = inner_stem | inner_bulb
+    ticks = np.zeros_like(outer)
+    for ty in (0.30, 0.40, 0.50):
+        ticks |= (x >= cx + 0.12) & (x <= cx + 0.22) & (np.abs(y - ty) <= 0.018)
+    img = np.zeros((n, n, 3))
+    img[:] = (14, 26, 43)                   # navy
+    img[outer] = (238, 243, 248)            # white glass
+    img[inner] = (52, 211, 153)             # green mercury
+    img[ticks] = (96, 165, 250)             # blue ticks
+    img = img.reshape(size, ss, size, ss, 3).mean(axis=(1, 3)).round().astype("uint8")
+    raw = b"".join(b"\x00" + row.tobytes() for row in img)
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def _write_app_files(folder):
+    for name, size in (("icon-192.png", 192), ("icon-512.png", 512), ("apple-touch-icon.png", 180)):
+        path = os.path.join(folder, name)
+        if not os.path.exists(path):
+            with open(path, "wb") as f:
+                f.write(_icon_png(size))
+    manifest = {"name": "Weather desk", "short_name": "Weather desk", "start_url": "./", "scope": "./",
+                "display": "standalone", "background_color": "#0E1A2B", "theme_color": "#0E1A2B",
+                "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
+                          {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"}]}
+    with open(os.path.join(folder, "manifest.webmanifest"), "w") as f:
+        json.dump(manifest, f)
 
 
 # ---------------------------------------------------------------- build
@@ -351,7 +400,7 @@ def build(db_path, calib_path, out_path, cities):
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.45 Barlow,system-ui,sans-serif}
-.wrap{max-width:1080px;margin:0 auto;padding:0 16px 56px}
+.wrap{max-width:1080px;margin:0 auto;padding:env(safe-area-inset-top) max(16px,env(safe-area-inset-right)) 56px max(16px,env(safe-area-inset-left))}
 h1,h2,h3,b,.bracket,.temp,.edge b{font-family:"Barlow Semi Condensed",Barlow,system-ui,sans-serif}
 a{color:inherit}
 :focus-visible{outline:3px solid var(--focus);outline-offset:2px;border-radius:6px}
@@ -361,7 +410,10 @@ svg{width:1.1em;height:1.1em;flex:none}
 .bar-top{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px 0;border-bottom:1px solid var(--line)}
 .logo{white-space:nowrap;display:flex;align-items:center;gap:8px;font:700 19px "Barlow Semi Condensed",Barlow,sans-serif}
 .logo svg{width:26px;height:26px;color:var(--yes)}
-.times{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.times{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center}
+.refresh{display:grid;place-items:center;width:44px;height:44px;border-radius:999px;border:1px solid var(--line);
+background:var(--card);color:var(--ink);cursor:pointer}
+.refresh svg{width:20px;height:20px}
 .tchip{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:14px;color:var(--soft)}
 .banner{display:flex;gap:10px;align-items:center;margin-top:14px;padding:12px 14px;border-radius:10px;background:var(--check);color:var(--check-ink);font-weight:600}
 .hero{padding:28px 0 6px}
@@ -473,13 +525,22 @@ document.querySelectorAll('.filter').forEach(b=>b.addEventListener('click',()=>{
 </script>"""
 
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow"><title>Weather desk picks</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow"><title>Weather desk</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<meta name="theme-color" content="#0E1A2B">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Weather desk">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Semi+Condensed:wght@600;700;800&display=swap" rel="stylesheet">
 <style>{css}</style></head><body><div class="wrap">
 <header class="bar-top"><div class="logo">{ICON['therm']}Weather desk</div>
-<div class="times"><span class="tchip">{upd}</span>{f'<span class="tchip">{nxt_txt}</span>' if nxt_txt else ''}</div></header>
+<div class="times"><span class="tchip">{upd}</span>{f'<span class="tchip">{nxt_txt}</span>' if nxt_txt else ''}
+<button type="button" class="refresh" onclick="location.reload()" aria-label="Refresh">{ICON['refresh']}</button></div></header>
 {stale}
 <main><div class="hero">{hero}</div>
 {picks_html}
@@ -492,4 +553,5 @@ document.querySelectorAll('.filter').forEach(b=>b.addEventListener('click',()=>{
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w") as f:
         f.write(page)
+    _write_app_files(os.path.dirname(out_path))
     return out_path
