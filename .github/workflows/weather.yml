@@ -36,9 +36,6 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 170
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v5
 
@@ -105,5 +102,15 @@ jobs:
         with:
           path: docs
 
+  # Publishing is its own job (GitHub's recommended setup). If only this job
+  # fails, the model results are already saved; use "Re-run failed jobs".
+  deploy:
+    needs: run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v4
